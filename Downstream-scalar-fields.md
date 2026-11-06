@@ -1,104 +1,78 @@
-# Downstream scalar fields
+# Custom prime fields and extensions
 
-The open `Field` trait lets a downstream crate supply scalar arithmetic and receive `Elem<F>`, operators, and the sealed `FieldElem` implementation. Metadata validation checks declarations; the implementor remains responsible for the algebra.
+Custom fields use the same `Elem<F>` as shipped fields. Choose parameters for
+`FiniteField`; do not implement the sealed arithmetic traits.
 
-This guide targets fgf 3.0.0. The [field reference](https://docs.rs/fgf/3.0.0/fgf/field/index.html) owns provider obligations. [The type model](Type-model-and-generic-algorithms) introduces the capability split.
+## Decide what needs to vary
 
-## Choose the correct extension point
+| Need | Choice |
+| --- | --- |
+| A new prime modulus | `FiniteField<P, 1>`; see [prime fields](Prime-fields) |
+| A binary polynomial or ordered basis | A supported [presentation](Choosing-a-field-and-basis) |
+| An extension relation or storage representation | `ExtensionSpec<D>` with `Extension<Spec, D>` |
 
-A supported custom binary quadratic tower uses `TowerSpec`, not a new scalar wrapper. It receives the supported binary presentation, embeddings, and applicable byte-buffer surface. [Quadratic towers](Quadratic-towers) explains that route.
+An extension specification supplies a base field, storage, name, and monic
+relation. The field's absolute degree is the base degree multiplied by the
+relative degree `D`.
 
-A field outside that vocabulary implements `Field`. This does not implement the sealed `BinaryField`, `BinaryRepr`, or `FieldKernels` contracts. In particular, `PrimeCharacteristic<P>` checks a prime identity; it is not an arithmetic engine for every `P`.
+## Define an extension over a prime base
 
-## Implement the scalar contract
-
-A field declares its raw word, characteristic identity, degree, order, canonical zero and one, and validity check. Its raw arithmetic methods operate on canonical inputs and must produce canonical outputs. The wrapper's constructors invoke `canonical_raw`; arithmetic does not repair an invalid provider's result afterward.
-
-The example defines GF(7). Small modular formulas keep the provider visible rather than hiding it behind another dependency. The bounded inverse search handles zero by returning zero, matching the library convention.
+This constructs GF(49) as GF(7)[t]/(t² - 3). The relation omits the monic
+leading coefficient and lists the remaining coordinates constant-first:
 
 ```rust
-use fgf::{Elem, Field, FieldBuffer, FieldElem, HasGenerator, PrimeCharacteristic, ops};
+use fgf::{Elem, FieldElem, FiniteField};
+use fgf::extension::{
+    Components, Extension, ExtensionField, ExtensionSpec, Relation,
+};
 
-#[derive(Clone, Copy, Debug)]
-struct Seven;
-
-impl Field for Seven {
-    type Raw = u8;
-    type Characteristic = PrimeCharacteristic<7>;
-    const NAME: &'static str = "GF(7)";
-    const DEGREE: u32 = 1;
-    const ORDER: u128 = 7;
-    const ZERO_RAW: u8 = 0;
-    const ONE_RAW: u8 = 1;
-    const VALID: () = ();
-
-    fn canonical_raw(raw: u8) -> u8 { raw % 7 }
-    fn add_raw(a: u8, b: u8) -> u8 { (a + b) % 7 }
-    fn sub_raw(a: u8, b: u8) -> u8 { (a + 7 - b) % 7 }
-    fn neg_raw(a: u8) -> u8 { if a == 0 { 0 } else { 7 - a } }
-    fn mul_raw(a: u8, b: u8) -> u8 { (a * b) % 7 }
-    fn inv_raw(a: u8) -> u8 {
-        (1u8..7).find(|&candidate| (a * candidate) % 7 == 1).unwrap_or(0)
-    }
+type Base = FiniteField<7, 1>;
+struct Quadratic;
+impl ExtensionSpec<2> for Quadratic {
+    type Base = Base;
+    type Storage = Components;
+    const NAME: &'static str = "GF(49)";
+    const RELATION: Relation = Relation::from_coordinates(&[4, 0]);
 }
-
-impl HasGenerator for Seven {
-    const GENERATOR_RAW: u8 = 3;
-}
-
-impl FieldBuffer for Seven {
-    const BYTES: usize = 1;
-    const STORAGE_BITS: u32 = 8;
-    fn decode(bytes: &[u8]) -> Elem<Self> {
-        assert_eq!(bytes.len(), 1);
-        Elem::<Self>::from_raw(bytes[0])
-    }
-    fn encode(bytes: &mut [u8], value: Elem<Self>) {
-        assert_eq!(bytes.len(), 1);
-        bytes[0] = value.to_raw();
-    }
-}
-
-let a = Elem::<Seven>::from_raw(12);
-let b = Elem::<Seven>::from_raw(3);
-assert_eq!(a.to_raw(), 5);
-assert_eq!((a * b).to_raw(), 1);
-assert_eq!((a - b).to_raw(), 2);
-assert_eq!((-a).to_raw(), 2);
-assert_eq!(a * a.inv(), Elem::<Seven>::ONE);
-assert_eq!(a / Elem::<Seven>::ZERO, Elem::<Seven>::ZERO);
-let generator = Elem::<Seven>::GENERATOR;
-assert_eq!(generator.pow(6), Elem::<Seven>::ONE);
-assert_ne!(generator.pow(3), Elem::<Seven>::ONE);
-assert_ne!(generator.pow(2), Elem::<Seven>::ONE);
-let mut bytes = [0u8; 2];
-ops::pack::<Seven>(&mut bytes, &[a, b]);
-assert_eq!(bytes, [5, 3]);
-assert_eq!(Seven::decode(&[12]), a);
+type F = FiniteField<7, 2, Extension<Quadratic, 2>>;
+let pair = <F as ExtensionField<2>>::from_components;
+let t = pair([Elem::<Base>::ZERO, Elem::<Base>::ONE]);
+assert_eq!(t * t, pair([Elem::<Base>::from_raw(3), Elem::<Base>::ZERO]));
+let x = pair([Elem::<Base>::from_raw(2), Elem::<Base>::from_raw(3)]);
+assert_eq!(x * x.inv(), Elem::<F>::ONE);
 ```
 
-The largest canonical product is `6*6`, so these raw `u8` formulas fit. That reasoning does not generalize to a larger modulus: a provider must choose intermediates that cannot overflow and a reduction correct over its entire declared raw domain.
+`Components` stores base elements individually. For compact binary words,
+[quadratic towers](Quadratic-towers) uses `Packed<W>`; padded binary storage
+uses `PackedPadded<W>`. Byte encoding and packed arithmetic depend on the
+chosen storage and base, not merely the existence of a scalar raw word.
 
-`VALID = ()` adds no provider-specific check here. It does not certify the methods. The metadata is still checked centrally; the example's arithmetic follows reduction modulo the known prime seven.
+## Validate before application use
 
-## What central validation establishes
+Value-producing operations and identities force validation. The characteristic
+must be prime, the degree and order consistent, the storage suitable, and the
+extension relation irreducible with valid base coordinates. A type alias alone
+does not validate its parameters.
 
-Generic construction checks a prime characteristic identity, positive degree, and `ORDER == CHARACTERISTIC^DEGREE` with checked exponentiation. Characteristic-two fields additionally obey the binary degree cap of 64. The wrapper evaluates the field's `VALID` constant after those checks.
+Custom extensions have `const` identities and `to_raw`; their arithmetic and
+component conversion use traits and operators, not shipped-family inherent
+`const` methods. Import `FieldElem` for trait methods on elements and
+`ExtensionField` for component conversion.
 
-These checks reject inconsistent metadata. They do not prove distributivity, inverse correctness, canonical output, or a selected generator's order. `VALID` is where a provider can add checks on its defining data; it cannot replace verification of the supplied arithmetic.
+## Request only supplied capabilities
 
-## Encoding and generators remain optional
+Generic residue rows and custom extensions do not supply `HasGenerator`.
+Arithmetic needs no selected generator. Algorithms requiring one must choose a
+row with that capability rather than assuming the extension indeterminate is
+primitive.
 
-`FieldBuffer` supplies a fixed-width little-endian encoding. The example's one-byte format is its own contract: decode reduces accepted aliases, while encode emits canonical storage. This enables `ops::pack` and `unpack`, which need encoding but not arithmetic kernels. `ops::mul_add::<Seven>` is not available, because `Seven` does not implement the sealed kernel trait.
+Packed routing follows the representation: custom specifications matching a
+shipped base, relation, and storage can use its kernels; other custom rows use
+typed scalar fallback. [Deployment](Features-and-deployment) explains backend
+queries and feature choices.
 
-`HasGenerator` supplies canonical raw coordinates with full multiplicative order. For a downstream provider, canonicality and full order are implementor obligations. The example checks order six using its prime-factor cofactors. Supplying `GENERATOR_RAW` alone does not make the wrapper prove that order.
-
-Custom arithmetic receives ordinary trait methods and operators. The wrapper does not synthesize inherent const arithmetic for a downstream provider. `ZERO`, `ONE`, and `to_raw` remain generic const items; custom construction and multiplication use the runtime trait methods.
-
-## Verification before application use
-
-Provider checks need observable algebra and representation results: known modular answers, boundary raw values, zero inversion, nonzero inverse products, field laws, and encode/decode canonicalization. Generator checks verify full order, not merely `g^(q-1) == 1`. An independent modular reference can distinguish arithmetic mistakes from matching wrapper calls.
-
-Metadata checks and this small teaching example are not an audit of a new production field. `Field` is safe to implement, but incorrect arithmetic still produces incorrect application results. Constant-time behavior is not guaranteed by the trait.
-
-Next: [Features and deployment](Features-and-deployment), or [The type model and generic algorithms](Type-model-and-generic-algorithms).
+The [extension reference](https://docs.rs/fgf/4.0.0/fgf/extension/index.html)
+owns validity and storage contracts. Application checks should also cover
+expected relations, nonzero inverses, and agreed wire encodings. The
+[custom-extension example](https://github.com/nanithefkuc/fgf/blob/v4.0.0/examples/custom_extensions.rs)
+runs this surface as a program: `just example custom_extensions`.

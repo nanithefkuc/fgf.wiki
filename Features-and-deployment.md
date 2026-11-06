@@ -1,107 +1,98 @@
 # Features and deployment
 
-Feature selection determines whether `fgf` can allocate, use standard-library support, and dispatch architecture kernels. Representation and operation support determine what a particular field can execute on that host.
+Choose features for the execution environment. They do not change field
+coordinates or guarantee SIMD for every representation and operation.
+Rust 1.93 or later is required.
 
-This guide targets fgf 3.0.0 and Rust 1.93 or later. The [README](https://github.com/nanithefkuc/fgf/blob/v3.0.0/README.md) and [kernel reference](https://docs.rs/fgf/3.0.0/fgf/kernel/index.html) own the supported configuration and query contracts.
+## Choose the dependency configuration
 
-## Select the runtime requirements
-
-| Configuration | Library environment | Prepared collections | Arithmetic routing |
+| Configuration | Environment | Prepared forms | Routing |
 | --- | --- | --- | --- |
-| Defaults | `std` and allocation | Available | Runtime SIMD where implemented, otherwise scalar |
-| No default features | `no_std`, no allocation requirement | Unavailable | Portable scalar |
-| No defaults plus `alloc` | `no_std` with an allocator supplied by the application | Available | Portable scalar |
-| `std` without `simd` | Standard-library support and allocation | Available | Scalar |
-| `simd512` | Implies `simd`, `std`, and `alloc` | Available | Adds AVX-512 capability selection on suitable x86 hosts |
+| Defaults | `std` and allocation | Available | Runtime SIMD where implemented |
+| No defaults | `no_std`, no allocator required | Unavailable | Portable scalar |
+| No defaults plus `alloc` | `no_std` with an application allocator | Available | Portable scalar |
+| `std` without `simd` | Standard library and allocation | Available | Scalar |
+| `simd512` | Implies `simd`, `std`, and `alloc` | Available | Adds AVX-512 on capable x86 hosts |
 
-`internals` only exposes an unstable facade. It does not enable SIMD or provide compatibility guarantees. Normal applications use `ops` rather than direct architecture entries.
+`Prepared forms` covers the prepared coefficient collections (`CoeffVec`,
+`CoeffMatrix`), the prepared scatter/gather/matrix `_with` forms, and
+`pack_to_vec`.
 
-For a portable library dependency:
-
-```toml
-[dependencies]
-fgf = { version = "=3.0.0", default-features = false }
-```
-
-For portable prepared collections:
+For portable prepared operations:
 
 ```toml
 [dependencies]
-fgf = { version = "=3.0.0", default-features = false, features = ["alloc"] }
+fgf = { version = "=4.0.0", default-features = false, features = ["alloc"] }
 ```
 
-Cargo unifies features across dependents. One dependency disabling defaults does not force the whole dependency graph to disable another dependent's request for `std` or `simd`. A constrained application must check its resolved feature graph as well as its own declaration.
+Omit `features = ["alloc"]` for scalar arithmetic and caller-owned storage
+without an allocator. Cargo unifies features: another dependent can still
+enable `std` or `simd`, so constrained applications must inspect the resolved
+dependency graph.
 
-## Process selection and field selection differ
+`internals` exposes an unstable facade, not additional runtime capability or a
+compatibility promise. Applications normally use `ops`, not direct kernels.
 
-`backend()` reports the process-wide choice. `backend_for::<F>()` reports the backend implemented for that field. Custom presentations may use scalar arithmetic on a host whose byte-polynomial field uses GFNI.
+## Inspect the field, not only the process
 
 ```rust
-use fgf::{AES, Binary, Normal, Polynomial, backend, backend_for, has_vector_elementwise};
+use fgf::{FiniteField, backend, backend_for};
+use fgf::binary::{AES, Normal, Polynomial};
 
-type PolynomialField = Binary<8, Polynomial<AES>>;
-type NormalField = Binary<8, Normal<AES, 0x20>>;
+type PolynomialField = FiniteField<2, 8, Polynomial<AES>>;
+type NormalField = FiniteField<2, 8, Normal<AES, 0x20>>;
 println!("process: {:?}", backend());
-println!("AES polynomial field: {:?}", backend_for::<PolynomialField>());
-println!("normal presentation: {:?}", backend_for::<NormalField>());
-println!("AES vector elementwise capability: {}", has_vector_elementwise::<PolynomialField>());
-assert_eq!(backend_for::<NormalField>(), fgf::Backend::Scalar);
+println!("polynomial: {:?}", backend_for::<PolynomialField>());
+println!("normal: {:?}", backend_for::<NormalField>());
 ```
 
-A field backend report is not an instruction-level trace for every operation or length. An operation can use a narrower kernel or a scalar tail. `has_vector_elementwise` asks about that operation family, not all field operations; short rows can still take another path. The minimum-length query in the kernel reference provides the corresponding elementwise threshold.
+`backend()` reports process selection; `backend_for::<F>()` reports the field's
+implemented tier. Neither traces every call: short rows can use a narrower
+path, vector loops can finish with scalar tails, and elementwise support differs
+from fixed-coefficient support. Which presentations have a vector strategy can
+change within 4.x; results are identical on every backend.
 
-## Overrides request a downgrade
-
-`SIMD_BACKEND` is read at process startup when backend selection first occurs. The selection is cached, so changing the environment after first use is not a per-call backend control. Unsupported upgrades are ignored; a forced request is not proof that a requested ISA executed.
-
-From a checkout:
+`SIMD_BACKEND` requests a downgrade when selection first occurs. The cached
+selection does not change per call; unsupported upgrades are ignored. For a
+portable comparison from a checkout:
 
 ```sh
-SIMD_BACKEND=scalar just example shard_recovery
 SIMD_BACKEND=scalar just examples
 ```
 
-The complete packed examples print their field backends. Those reports should be inspected rather than treating process exit success as backend evidence. A scalar override is useful for arithmetic comparison, not a replacement for hardware capable of exercising an architecture kernel.
+Inspect reported field backends. A successful forced-tier command alone does
+not prove that ISA executed.
 
-## Targets and fallback behavior
+## Reuse state and verify the target
 
-| Target | Architecture support |
-| --- | --- |
-| x86 / x86-64 | SSSE3/SSE4.2, AVX2, and GFNI; AVX-512 with `simd512` |
-| AArch64 | NEON and NEON with AES/PMULL capability |
-| Wasm | `simd128` when enabled in the target configuration |
-| Other targets | Portable scalar |
+`Coeff` is inline preparation. `CoeffVec`, `CoeffMatrix`, and `pack_to_vec`
+require `alloc`; construct owned preparation outside a repeated application
+loop. Warmed steady-state behavior is distinct from first-use dispatch or shared
+table initialization. [Prepared coefficients](Prepared-coefficients) explains
+ownership and allocation evidence.
 
-The table describes available architecture families, not uniform acceleration of every presentation or operation. Custom tower descriptions outside the recognized shipped cases use the typed scalar fallback. Ordered-basis byte presentations also report scalar.
-
-Wasm SIMD needs a module built with the explicit `+simd128` target feature and an execution environment supporting it. The repository's `just cross-check` compiles both the portable Wasm path and that SIMD configuration, together with the AArch64 library path. Compilation does not prove that either target executed.
-
-## Allocation and first use
-
-Scalar elements and caller-owned byte slices do not require `alloc`. `Coeff` is inline preparation; `CoeffVec`, `CoeffMatrix`, and `pack_to_vec` require allocation. Their construction belongs outside a repeated allocation-free application loop.
-
-Feature-enabled dispatch and shared tables can have startup work. A steady-state claim refers to the warmed, prepared path documented by the operation, not every conceivable first call. [Prepared coefficients](Prepared-coefficients) explains state ownership and links the counting-allocator evidence.
-
-## Exercise the selected surface
-
-The example programs use the host standard library even when the dependency is built with `no_std`. These commands exercise library feature configurations, not a complete embedded application:
+The [README](https://github.com/nanithefkuc/fgf/blob/main/README.md#platforms)
+lists targets: SIMD kernels are x86-64 only and every other target runs the
+portable scalar bodies. Cross-compilation is not execution proof.
 
 ```sh
 just doctor
-just example field_arithmetic --no-default-features
-just example embeddings --no-default-features
-just examples --no-default-features --features alloc
-just examples --all-features
+just examples
+just example NAME --all-features
+just cross-check
 ```
 
-`just doc` builds rustdoc with warnings denied. `just validate` is the repository's full submission gate; routine checks use recipes from the crate directory.
+Examples use a host standard library even when the dependency is `no_std`;
+they do not constitute an embedded application. `just doc` checks rustdoc;
+`just validate` is the repository submission gate.
 
-## Safety and measurements
+## Keep safety and measurement claims separate
 
-Safe APIs validate buffer geometry, but invalid inputs can panic. A higher-level multi-call workflow can have changed state before a later call panics. Rust's memory guarantees do not imply a recovery protocol, transactional updates, or correct coefficients.
+Checked APIs can panic on invalid geometry. A multi-call workflow can have
+written output before a later call fails; it is not transactional. Arithmetic
+is variable-time and requires an independent audit before handling secrets.
 
-Arithmetic is variable-time. Table lookups, cache behavior, and data-dependent work make secret elements, coefficients, and buffers an unsupported security use without an independent audit.
-
-[BENCHMARKS.md](https://github.com/nanithefkuc/fgf/blob/v3.0.0/BENCHMARKS.md) owns measured public-operation results and reproduction details. A capability report alone is not a performance measurement.
-
-Next: [Home](Home), or [Migrating from 2.x](Migrating-from-2.x).
+The [kernel reference](https://docs.rs/fgf/4.0.0/fgf/fn.backend_for.html) owns backend
+query contracts. The 3.0.2 measurement record owns measured results and
+reproduction, including per-operation residue routes:
+[residues](https://github.com/nanithefkuc/fgf/blob/v3.0.2/benchmarks/v3/residue.md).

@@ -1,24 +1,25 @@
 [fgf guides](Home)
 
-**Using fgf**
+**Usage flow**
 
-- [Type model and generic algorithms](Type-model-and-generic-algorithms)
-- [Choosing a field and basis](Choosing-a-field-and-basis)
+- [Fields and scalar arithmetic](Type-model-and-generic-algorithms)
+- [Presentations and bases](Choosing-a-field-and-basis)
 - [Coordinates and packed bytes](Coordinates-and-packed-bytes)
-- [Linear operations and row geometry](Linear-operations-and-row-geometry)
+- [Row operations and geometry](Linear-operations-and-row-geometry)
 - [Prepared coefficients](Prepared-coefficients)
-- [Prime fields](Prime-fields)
-- [Bit-packed GF(2)](Bit-packed-GF2)
 - [Features and deployment](Features-and-deployment)
 
-**Presentations and extensions**
+**Field-specific guides**
 
-- [Embeddings and presentation changes](Embeddings-and-presentation-changes)
+- [Prime fields](Prime-fields)
+- [Bit-packed GF(2)](Bit-packed-GF2)
 - [Quadratic towers](Quadratic-towers)
-- [Downstream scalar fields](Downstream-scalar-fields)
+- [Embeddings](Embeddings-and-presentation-changes)
+- [Custom fields and extensions](Downstream-scalar-fields)
 
-**Upgrading**
+**Reference**
 
+- [Operation suffixes](Operation-suffixes)
+- [Migrating from 3.x](Migrating-from-3.x)
 - [Migrating from 2.x](Migrating-from-2.x)
-
-[API reference](https://docs.rs/fgf/3.0.0/fgf/)
+- [API reference](https://docs.rs/fgf/4.0.0/fgf/)
